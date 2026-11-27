@@ -182,16 +182,24 @@ final class DDCController {
                 service = IOIteratorNext(iterator)
             }
             guard let handle = create(kCFAllocatorDefault, service) else { continue }
-            // Probe: only accept a service that actually answers a DDC read.
+            // Probe: only accept a service that actually answers a DDC read. A monitor
+            // that is still waking up answers with garbage on the first try, so retry a
+            // few times before discarding the handle.
             av = handle
-            if let probe = readVCPRaw(VCP.brightness), probe.max > 0 {
-                publish { _brightnessMax = probe.max }
-                if let v = readVCPRaw(VCP.volume), v.max > 0 {
-                    publish { _volumeMax = v.max }
+            var accepted = false
+            for attempt in 0..<3 {
+                if let probe = readVCPRaw(VCP.brightness), probe.max > 0 {
+                    publish { _brightnessMax = probe.max }
+                    if let v = readVCPRaw(VCP.volume), v.max > 0 {
+                        publish { _volumeMax = v.max }
+                    }
+                    Log.debug("ddc: open ok brightnessMax=\(probe.max) (attempt \(attempt + 1))")
+                    accepted = true
+                    break
                 }
-                Log.debug("ddc: open ok brightnessMax=\(probe.max)")
-                return true
+                if attempt < 2 { usleep(50_000) }
             }
+            if accepted { return true }
             Log.debug("ddc: candidate display did not answer VCP 0x10")
             // Rejected candidate: release it, otherwise probing a multi-display
             // setup would leak one IOAVService per display on every reconnect.
@@ -220,6 +228,13 @@ final class DDCController {
         return result == 0
     }
 
+    /// Upper bound for a VCP value. DDC/CI max values are 16-bit, but every monitor in
+    /// practice reports something small (100, 255 at most). A garbled reply — seen in the
+    /// wild as `max = 53412` — otherwise passes the `> 0` check and poisons the scaling
+    /// for the rest of the session: every write then sends a value far past the real
+    /// range, the monitor ignores it, and the UI still animates as if it worked.
+    private static let plausibleMax: UInt16 = 10_000
+
     private func readVCPRaw(_ code: UInt8) -> (max: UInt16, cur: UInt16)? {
         guard let av, let writeFn, let readFn else { return nil }
         var request: [UInt8] = [0x82, 0x01, code, 0]
@@ -245,15 +260,45 @@ final class DDCController {
             Log.debug("ddc: readVCP \(hex(code)) read returned \(String(format: "0x%08x", read))")
             return nil
         }
-        // Sanity: a valid DDC/CI reply starts with the monitor's source address.
+        // Sanity checks, cheapest first. A reply that fails any of them is garbage
+        // rather than a value: `IOAVServiceReadI2C` returns 0 for a monitor that is
+        // mid-wake just as readily as for a good read, so the bytes have to be vetted.
+        // Layout: 0x6E | length | 0x02 (get reply) | result | opcode | type | maxHi |
+        //         maxLo | curHi | curLo | checksum
         guard reply[0] == sourceAddress || reply[0] == 0x6E else {
             Log.debug("ddc: readVCP \(hex(code)) bad reply source 0x\(String(format: "%02x", reply[0]))")
+            return nil
+        }
+        guard reply[2] == 0x02 else {
+            Log.debug("ddc: readVCP \(hex(code)) unexpected reply opcode 0x\(String(format: "%02x", reply[2]))")
+            return nil
+        }
+        guard reply[3] == 0x00 else {
+            // 0x01 = unsupported VCP code, anything else = error. Neither carries a value.
+            Log.debug("ddc: readVCP \(hex(code)) monitor result 0x\(String(format: "%02x", reply[3]))")
+            return nil
+        }
+        // DDC/CI checksum: XOR of the first ten bytes, XORed with the host address
+        // (0x50). Verified against this monitor: `6e 88 02 00 10 00 00 64 00 13 d3`,
+        // where xor(0x6e..0x13) ^ 0x50 == 0xd3.
+        var replyChecksum = reply[0]
+        for i in 1..<10 { replyChecksum ^= reply[i] }
+        replyChecksum ^= 0x50
+        guard replyChecksum == reply[10] else {
+            Log.debug("ddc: readVCP \(hex(code)) checksum mismatch (got 0x\(String(format: "%02x", reply[10])), expected 0x\(String(format: "%02x", replyChecksum)))")
             return nil
         }
 
         let maxValue = UInt16(reply[6]) << 8 | UInt16(reply[7])
         let current = UInt16(reply[8]) << 8 | UInt16(reply[9])
-        guard maxValue > 0 else { return nil }
+        guard maxValue > 0, maxValue <= DDCController.plausibleMax else {
+            Log.debug("ddc: readVCP \(hex(code)) implausible max=\(maxValue) (raw \(reply.map { String(format: "%02x", $0) }.joined(separator: " ")))")
+            return nil
+        }
+        guard current <= maxValue else {
+            Log.debug("ddc: readVCP \(hex(code)) current=\(current) exceeds max=\(maxValue)")
+            return nil
+        }
         return (maxValue, current)
     }
 
