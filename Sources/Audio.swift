@@ -13,12 +13,108 @@ final class AudioController {
     private let muteSelector = AudioController.fourCC("mute")
     private let defaultOutputSelector = AudioController.fourCC("dOut")
     private let nameSelector = AudioController.fourCC("lnam")
+    private let deviceListSelector = AudioController.fourCC("dev#")
 
     private init() {}
 
     private static func fourCC(_ string: String) -> AudioObjectPropertySelector {
         var result: UInt32 = 0
         for byte in string.utf8 { result = (result << 8) + UInt32(byte) }
+        return result
+    }
+
+    // MARK: - Devices
+
+    /// One selectable output. `uid` is the stable identity — device IDs are reused
+    /// when hardware reconnects, so menu items carry the UID instead.
+    struct OutputDevice: Equatable {
+        let id: AudioObjectID
+        let name: String
+        let uid: String
+    }
+
+    /// Every device that can play audio, built-in first (the usual fallback when
+    /// headphones disconnect), then alphabetical.
+    var outputDevices: [OutputDevice] {
+        var address = AudioObjectPropertyAddress(
+            mSelector: deviceListSelector,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr,
+              size > 0
+        else { return [] }
+
+        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &ids) == noErr
+        else { return [] }
+
+        return ids.compactMap { id -> OutputDevice? in
+            guard hasOutputStreams(id), let uid = string(id, kAudioDevicePropertyDeviceUID), !uid.isEmpty else {
+                return nil
+            }
+            return OutputDevice(id: id, name: string(id, nameSelector) ?? "未知设备", uid: uid)
+        }
+        .sorted { lhs, rhs in
+            let lhsBuiltIn = isBuiltIn(lhs.id)
+            let rhsBuiltIn = isBuiltIn(rhs.id)
+            if lhsBuiltIn != rhsBuiltIn { return lhsBuiltIn }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    /// Moves the system default output to a device. Bluetooth handsets take a moment
+    /// to become the route, so callers should re-read the level afterwards.
+    @discardableResult
+    func selectOutputDevice(uid: String) -> Bool {
+        guard let device = outputDevices.first(where: { $0.uid == uid }) else {
+            Log.debug("audio: no device with uid \(uid)")
+            return false
+        }
+        var id = device.id
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        let status = AudioObjectSetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject), &address, 0, nil,
+            UInt32(MemoryLayout<AudioObjectID>.size), &id)
+        Log.debug("audio: select \(device.name) -> \(status)")
+        return status == noErr
+    }
+
+    private func hasOutputStreams(_ device: AudioObjectID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreams,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr else { return false }
+        return size > 0
+    }
+
+    private func isBuiltIn(_ device: AudioObjectID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport) == noErr else { return false }
+        return transport == kAudioDeviceTransportTypeBuiltIn
+    }
+
+    private func string(_ device: AudioObjectID, _ selector: AudioObjectPropertySelector) -> String? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var value = "" as CFString
+        var size = UInt32(MemoryLayout<CFString>.size)
+        let status = withUnsafeMutablePointer(to: &value) { pointer in
+            AudioObjectGetPropertyData(device, &address, 0, nil, &size, pointer)
+        }
+        guard status == noErr, let result = value as String?, !result.isEmpty else { return nil }
         return result
     }
 
@@ -36,19 +132,28 @@ final class AudioController {
     }
 
     var outputDeviceName: String {
+        string(defaultOutputDevice, nameSelector) ?? "Unknown"
+    }
+
+    var defaultOutputUID: String? {
+        string(defaultOutputDevice, kAudioDevicePropertyDeviceUID)
+    }
+
+    /// Whether the current default output exposes a software volume. Display speakers
+    /// reached over HDMI/DP usually do not — their level lives in DDC instead — and the
+    /// menu has to say so rather than show a slider that cannot move.
+    var supportsVolume: Bool {
+        hasVolume(defaultOutputDevice)
+    }
+
+    var supportsMute: Bool {
         let device = defaultOutputDevice
-        guard device != 0 else { return "Unknown" }
-        var name = "" as CFString
-        var size = UInt32(MemoryLayout<CFString>.size)
+        guard device != 0 else { return false }
         var address = AudioObjectPropertyAddress(
-            mSelector: nameSelector,
-            mScope: kAudioObjectPropertyScopeGlobal,
+            mSelector: muteSelector,
+            mScope: kAudioDevicePropertyScopeOutput,
             mElement: kAudioObjectPropertyElementMain)
-        let status = withUnsafeMutablePointer(to: &name) { pointer in
-            AudioObjectGetPropertyData(device, &address, 0, nil, &size, pointer)
-        }
-        guard status == noErr, let result = name as String?, !result.isEmpty else { return "Unknown" }
-        return result
+        return AudioObjectHasProperty(device, &address)
     }
 
     // MARK: - Volume

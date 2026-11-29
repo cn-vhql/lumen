@@ -25,7 +25,7 @@ Sources/
   Hotkeys.swift           键码、修饰键与配置文件模型
   HotkeyManager.swift     Carbon 热键注册与回调
   DDC.swift               IOAVService + DDC/CI 读写显示器
-  Audio.swift             CoreAudio 系统音量与静音
+  Audio.swift             CoreAudio 输出设备枚举、切换、系统音量与静音
   Proxy.swift             系统代理读取与切换
   HUD.swift               屏幕下方的浮动提示面板
   Log.swift               LUMEN_DEBUG=1 时启用的文件日志
@@ -52,6 +52,14 @@ docs/
 **为什么代理写入不用进程内 API**：`SCPreferencesPathSetValue` 看起来能改，但 `SCPreferencesCommitChanges` 在非 root 进程里会静默失败（代理状态不变），所以只能交给 `networksetup`。而 `system.preferences.network` 这条授权规则对 admin 组成员是预授权的，子进程方式反而不弹窗。
 
 **为什么代理三项一起切**：只开一半协议会让部分流量绕过代理，故障现象很难排查，所以 HTTP / HTTPS / SOCKS 作为一个整体开关。
+
+**为什么输出设备用 UID 而不是设备 ID**：`AudioObjectID` 是运行期分配的，蓝牙耳机断开重连、显示器过关重新枚举、声卡重新加载都会换号，拿旧 ID 去写默认设备会落到别人身上。`kAudioDevicePropertyDeviceUID` 是厂商固化在设备上的字符串（内置扬声器就是 `BuiltInSpeakerDevice`），跨重连稳定，所以菜单项的 `representedObject` 存的是 UID，每次点击时再查一遍当前列表。
+
+**为什么用 `kAudioDevicePropertyStreams` 而不是只看名字来筛选设备**：同一副蓝牙耳机在 CoreAudio 里会出现两个对象，一个只有输入流（麦克风）、一个有输出流（耳机）；不过滤的话菜单里会出现两个同名条目。只挑输出流非空的设备，顺便也就排掉了纯输入设备（麦克风、采集卡）。
+
+**为什么系统音量滑块会置灰**：显示器的音箱走 HDMI / DP 的音频通道，在 CoreAudio 里往往既不支持 `vmvc`（软件音量）也不支持 `mute`，音量得走 DDC 的 VCP 指令。这种情况下列表项会标出「不受系统音量控制」、滑块和静音项置灰，而不是给一个拖了没反应的控件。执行热键时也会在 HUD 上报一句而不是假装调过了。
+
+**为什么切完设备要延迟 400ms 再读数**：设置默认输出只是一个属性写入，蓝牙耳机真正成为发声路由要晚几百毫秒。立即读 `vmvc` 拿到的是上一台设备的音量（或者根本读不到），HUD 会闪一个错的数值。现在是先重建菜单（立即反映勾选状态），再延迟一次刷新滑块和 HUD。
 
 **为什么显示器要支持重连**：初始化可能在显示器就绪之前跑（登录时、唤醒瞬间、刚插上线）。早期版本在探测失败后把可用状态固定为 false，亮度会一直失效到重启；现在每个入口都会先尝试重连，失败才放弃。
 
@@ -138,3 +146,5 @@ cp -R build/Lumen.app /Applications/
 - **单显示器**：程序会选中第一台应答 DDC 读请求的外接屏，多屏场景下暂不支持逐个选择
 - **Fn 键**：不少外接 Windows 键盘的 Fn 不会上报给 macOS——单独按收不到事件，事件层也不出现 `maskSecondaryFn`，`Fn+F1` 与 `F1` 的 HID 用法相同。因此只能绑定真实修饰键（⇧ / ⌃ / ⌥ / ⌘）
 - **代理依赖 `networksetup`**：该命令位于 `/usr/sbin/networksetup`，程序按绝对路径调用；如果系统未来调整该工具的行为，代理开关需要跟着改
+- **输出设备只切默认路由**：切换的是系统默认输出，已经在播放的 app 如果自己锁定了设备（少数播放器支持）不会跟着改；也不提供「每个 app 用不同设备」的分应用路由
+- **显示器音箱的软件音量**：部分显示器的音频通道在 macOS 里没有音量属性（本机实测 `vmvc` / `mute` 都不存在），只能靠 DDC 的「显示器音量」控制；这种设备在菜单里会标出并置灰
