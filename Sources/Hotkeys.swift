@@ -84,8 +84,6 @@ enum HotkeyAction: String, CaseIterable, Codable {
     case brightnessDown
     case volumeUp
     case volumeDown
-    case monitorVolumeUp
-    case monitorVolumeDown
     case toggleMute
     case openPanel
 
@@ -95,8 +93,6 @@ enum HotkeyAction: String, CaseIterable, Codable {
         case .brightnessDown: return "亮度 −"
         case .volumeUp: return "音量 +"
         case .volumeDown: return "音量 −"
-        case .monitorVolumeUp: return "显示器音量 +"
-        case .monitorVolumeDown: return "显示器音量 −"
         case .toggleMute: return "静音开关"
         case .openPanel: return "打开控制面板"
         }
@@ -106,22 +102,8 @@ enum HotkeyAction: String, CaseIterable, Codable {
 /// User-editable configuration, persisted as JSON in Application Support.
 struct Configuration: Codable {
     var bindings: [String: HotkeyBinding]
-    /// Which volume channel the plain volume hotkeys drive.
-    var volumeTarget: VolumeTarget
     var brightnessStep: Double
     var volumeStep: Double
-
-    enum VolumeTarget: String, Codable, CaseIterable {
-        case system
-        case monitor
-
-        var title: String {
-            switch self {
-            case .system: return "系统音量"
-            case .monitor: return "显示器音量"
-            }
-        }
-    }
 
     static var `default`: Configuration {
         Configuration(
@@ -135,7 +117,6 @@ struct Configuration: Codable {
                 HotkeyAction.toggleMute.rawValue: HotkeyBinding(key: .f4, modifiers: .defaultSet),
                 HotkeyAction.openPanel.rawValue: HotkeyBinding(key: .f11, modifiers: .defaultSet)
             ],
-            volumeTarget: .system,
             brightnessStep: 1.0 / 16.0,
             volumeStep: 1.0 / 16.0
         )

@@ -6,7 +6,6 @@ final class HUDWindow: NSPanel {
     enum Kind {
         case brightness
         case volume
-        case monitorVolume
         case mute(Bool)
         case proxy(Bool)
         /// Shown when a hotkey could not reach the display at all.
@@ -15,7 +14,7 @@ final class HUDWindow: NSPanel {
         var symbolName: String {
             switch self {
             case .brightness: return "sun.max.fill"
-            case .volume, .monitorVolume: return "speaker.wave.2.fill"
+            case .volume: return "speaker.wave.2.fill"
             case .mute(let muted): return muted ? "speaker.slash.fill" : "speaker.wave.2.fill"
             case .proxy(let on): return on ? "network.badge.shield.half.filled" : "network.slash"
             case .unavailable: return "display.trianglebadge.exclamationmark"
@@ -26,7 +25,6 @@ final class HUDWindow: NSPanel {
             switch self {
             case .brightness: return "亮度"
             case .volume: return "音量"
-            case .monitorVolume: return "显示器音量"
             case .mute(let muted): return muted ? "已静音" : "取消静音"
             case .proxy(let on): return on ? "代理已开启" : "代理已关闭"
             case .unavailable: return "显示器未连接"

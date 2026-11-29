@@ -11,8 +11,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     private var configuration: Configuration
     private let brightnessSlider = NSSlider()
-    private let systemVolumeSlider = NSSlider()
-    private let monitorVolumeSlider = NSSlider()
+    private let volumeSlider = NSSlider()
     private var hotkeyItem: NSMenuItem?
     private var launchAtLoginItem: NSMenuItem?
     private var muteItem: NSMenuItem?
@@ -141,75 +140,37 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.outputDeviceItem = deviceItem
         menu.addItem(deviceItem)
 
-        // System volume
-        let volumeLabel = NSMenuItem(title: "系统音量 · \(audio.outputDeviceName)",
-                                     action: nil, keyEquivalent: "")
+        // Volume — one slider, aimed at whatever the current output device actually is.
+        // A Bluetooth headset takes it through CoreAudio; a display's speakers take it
+        // through DDC/CI, because those expose no software volume at all.
+        let volumeLabel = NSMenuItem(title: volumeTitle(), action: nil, keyEquivalent: "")
         volumeLabel.isEnabled = false
-        let hasSystemVolume = audio.supportsVolume
-        if !hasSystemVolume {
-            volumeLabel.title = "系统音量 · \(audio.outputDeviceName)（不受系统音量控制）"
-        }
         systemVolumeLabel = volumeLabel
         menu.addItem(volumeLabel)
 
         let volumeContainer = NSMenuItem()
-        systemVolumeSlider.minValue = 0
-        systemVolumeSlider.maxValue = 1
-        systemVolumeSlider.doubleValue = audio.volume ?? 0
-        systemVolumeSlider.isContinuous = true
-        systemVolumeSlider.target = self
-        systemVolumeSlider.action = #selector(systemVolumeSliderChanged(_:))
-        // Display speakers over HDMI/DP usually have no software volume; the level
-        // travels over DDC instead, so the slider would be a dead control.
-        systemVolumeSlider.isEnabled = hasSystemVolume
+        volumeSlider.minValue = 0
+        volumeSlider.maxValue = 1
+        volumeSlider.doubleValue = currentVolume
+        volumeSlider.isContinuous = true
+        volumeSlider.target = self
+        volumeSlider.action = #selector(volumeSliderChanged(_:))
+        volumeSlider.isEnabled = isVolumeControllable
         let volumeWrapper = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 28))
-        systemVolumeSlider.frame = NSRect(x: 10, y: 2, width: 200, height: 24)
-        volumeWrapper.addSubview(systemVolumeSlider)
+        volumeSlider.frame = NSRect(x: 10, y: 2, width: 200, height: 24)
+        volumeWrapper.addSubview(volumeSlider)
         volumeContainer.view = volumeWrapper
         menu.addItem(volumeContainer)
 
-        let muteItem = NSMenuItem(title: audio.isMuted ? "取消静音" : "静音",
+        let muteItem = NSMenuItem(title: isMuted ? "取消静音" : "静音",
                                   action: #selector(toggleMuteFromMenu),
                                   keyEquivalent: "")
         muteItem.target = self
-        muteItem.isEnabled = audio.supportsMute
+        muteItem.isEnabled = isMuteControllable
         self.muteItem = muteItem
         menu.addItem(muteItem)
 
-        // Monitor volume
-        let monitorLabel = NSMenuItem(title: "显示器音量 · \(ddc.displayName.isEmpty ? "外接屏" : ddc.displayName)",
-                                      action: nil, keyEquivalent: "")
-        monitorLabel.isEnabled = false
-        menu.addItem(monitorLabel)
-
-        let monitorContainer = NSMenuItem()
-        monitorVolumeSlider.minValue = 0
-        monitorVolumeSlider.maxValue = 1
-        monitorVolumeSlider.doubleValue = ddc.monitorVolume
-        monitorVolumeSlider.isContinuous = true
-        monitorVolumeSlider.target = self
-        monitorVolumeSlider.action = #selector(monitorVolumeSliderChanged(_:))
-        monitorVolumeSlider.isEnabled = ddc.isAvailable
-        let monitorWrapper = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 28))
-        monitorVolumeSlider.frame = NSRect(x: 10, y: 2, width: 200, height: 24)
-        monitorWrapper.addSubview(monitorVolumeSlider)
-        monitorContainer.view = monitorWrapper
-        menu.addItem(monitorContainer)
-
         menu.addItem(.separator())
-
-        // Volume target switch
-        let targetItem = NSMenuItem(title: "音量热键控制", action: nil, keyEquivalent: "")
-        let targetSubmenu = NSMenu()
-        for target in Configuration.VolumeTarget.allCases {
-            let item = NSMenuItem(title: target.title, action: #selector(selectVolumeTarget(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = target.rawValue
-            item.state = configuration.volumeTarget == target ? .on : .off
-            targetSubmenu.addItem(item)
-        }
-        targetItem.submenu = targetSubmenu
-        menu.addItem(targetItem)
 
         // Hotkey summary
         let hotkeySummary = NSMenuItem(title: "快捷键", action: nil, keyEquivalent: "")
@@ -306,14 +267,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         hud.show(kind: .brightness, level: ddc.brightness, duration: 0.5)
     }
 
-    @objc private func systemVolumeSliderChanged(_ sender: NSSlider) {
-        audio.setVolume(sender.doubleValue)
-        hud.show(kind: .volume, level: sender.doubleValue, duration: 0.5)
-    }
-
-    @objc private func monitorVolumeSliderChanged(_ sender: NSSlider) {
-        ddc.setMonitorVolume(sender.doubleValue)
-        hud.show(kind: .monitorVolume, level: ddc.monitorVolume, duration: 0.5)
+    @objc private func volumeSliderChanged(_ sender: NSSlider) {
+        setVolume(sender.doubleValue)
+        hud.show(kind: .volume, level: currentVolume, duration: 0.5)
     }
 
     @objc private func toggleMuteFromMenu() {
@@ -322,12 +278,79 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         rebuildMenuItems()
     }
 
+    // MARK: - Unified volume
+
+    /// True when the default output is a display reached over HDMI / DisplayPort.
+    /// Those speakers have no CoreAudio volume at all; the level lives behind DDC.
+    private var volumeGoesToDisplay: Bool {
+        audio.isDefaultOutputDisplayAudio
+    }
+
+    /// Whether the current output can be turned up or down at all.
+    private var isVolumeControllable: Bool {
+        volumeGoesToDisplay ? ddc.isAvailable : audio.supportsVolume
+    }
+
+    /// Mute needs a software mute bit, which display speakers do not expose — the
+    /// Mi Monitor answers DDC VCP 0x8D with "unsupported".
+    private var isMuteControllable: Bool {
+        !volumeGoesToDisplay && audio.supportsMute
+    }
+
+    private var currentVolume: Double {
+        volumeGoesToDisplay ? ddc.monitorVolume : (audio.volume ?? 0)
+    }
+
+    private var isMuted: Bool {
+        isMuteControllable && audio.isMuted
+    }
+
+    /// One row, one meaning: it always addresses whatever is actually making sound.
+    /// The suffix only appears when even that is impossible, so the row never turns
+    /// into a slider that silently refuses to move.
+    private func volumeTitle() -> String {
+        let name = volumeGoesToDisplay
+            ? (ddc.displayName.isEmpty ? "外接屏" : ddc.displayName)
+            : audio.outputDeviceName
+        return isVolumeControllable ? "音量 · \(name)" : "音量 · \(name)（无法调节）"
+    }
+
+    private func setVolume(_ value: Double) {
+        if volumeGoesToDisplay {
+            ddc.setMonitorVolume(value)
+        } else {
+            audio.setVolume(value)
+        }
+    }
+
+    /// Steps the volume and reports the result. A DDC write can fail without any
+    /// visible symptom — the bar would still animate — so a failure gets its own HUD
+    /// instead of a level the monitor never received.
+    private func stepVolume(by delta: Double) {
+        guard isVolumeControllable else {
+            // Logged because the alternative is a hotkey that silently does nothing.
+            debugLog("volume hotkey: \(audio.outputDeviceName) has no controllable volume")
+            hud.showStatus(kind: .volume, detail: "\(audio.outputDeviceName) 音量不可调")
+            return
+        }
+        if volumeGoesToDisplay {
+            if ddc.stepMonitorVolume(by: delta) {
+                hud.show(kind: .volume, level: ddc.monitorVolume)
+            } else {
+                hud.showStatus(kind: .unavailable, detail: "无 DDC 响应")
+            }
+        } else {
+            audio.stepVolume(by: delta)
+            hud.show(kind: .volume, level: audio.volume ?? 0)
+        }
+    }
+
     /// Retitles the mute row in place. The mute state can change from the hotkey, the
     /// menu item, the keyboard's own mute key or System Settings, so the label must be
     /// re-read on every menu open instead of only when this app flips it.
     private func refreshMuteRow() {
-        muteItem?.title = audio.isMuted ? "取消静音" : "静音"
-        muteItem?.isEnabled = audio.supportsMute
+        muteItem?.title = isMuted ? "取消静音" : "静音"
+        muteItem?.isEnabled = isMuteControllable
     }
 
     /// Keeps the output-device section in step with reality. macOS reroutes audio on
@@ -337,14 +360,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private func refreshAudioRows() {
         guard let outputDeviceItem, let systemVolumeLabel else { return }
         outputDeviceItem.submenu = buildOutputDeviceMenu()
-
-        let supportsVolume = audio.supportsVolume
-        let name = audio.outputDeviceName
-        systemVolumeLabel.title = supportsVolume
-            ? "系统音量 · \(name)"
-            : "系统音量 · \(name)（不受系统音量控制）"
-        systemVolumeSlider.isEnabled = supportsVolume
-        systemVolumeSlider.doubleValue = audio.volume ?? 0
+        systemVolumeLabel.title = volumeTitle()
+        volumeSlider.isEnabled = isVolumeControllable
+        volumeSlider.doubleValue = currentVolume
+        refreshMuteRow()
     }
 
     /// Builds the output-device list fresh every time the menu is rebuilt: Bluetooth
@@ -389,10 +408,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         rebuildMenuItems()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
             guard let self else { return }
-            self.systemVolumeSlider.doubleValue = self.audio.volume ?? 0
+            self.volumeSlider.doubleValue = self.currentVolume
             self.refreshMuteRow()
-            if self.audio.supportsVolume {
-                self.hud.show(kind: .volume, level: self.audio.volume ?? 0)
+            if self.isVolumeControllable {
+                self.hud.show(kind: .volume, level: self.currentVolume)
             } else {
                 self.hud.showStatus(kind: .volume, detail: name)
             }
@@ -411,14 +430,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             }
             self.rebuildMenuItems()
         }
-    }
-
-    @objc private func selectVolumeTarget(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let target = Configuration.VolumeTarget(rawValue: raw) else { return }
-        configuration.volumeTarget = target
-        configuration.save()
-        rebuildMenuItems()
     }
 
     @objc private func revealConfig() {
@@ -476,7 +487,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         ddc.syncFromHardware()
         proxy.refresh()
         brightnessSlider.doubleValue = ddc.brightness
-        monitorVolumeSlider.doubleValue = ddc.monitorVolume
+        volumeSlider.doubleValue = currentVolume
         // The output route can change outside this app (Bluetooth connects, the
         // system reroutes after a call), so the device list and the system volume
         // row are refreshed here rather than only when Lumen changes them.
@@ -527,28 +538,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         case .brightnessDown:
             showBrightness(step: -configuration.brightnessStep)
         case .volumeUp, .volumeDown:
-            let delta = action == .volumeUp ? configuration.volumeStep : -configuration.volumeStep
-            switch configuration.volumeTarget {
-            case .system:
-                // Display speakers over HDMI/DP expose no software volume; pressing
-                // the key would otherwise look like a no-op.
-                guard audio.supportsVolume else {
-                    // Logged because the alternative is a slider that silently refuses
-                    // to move, which reads as a bug rather than a device property.
-                    debugLog("volume hotkey: \(audio.outputDeviceName) has no software volume")
-                    hud.showStatus(kind: .volume, detail: "\(audio.outputDeviceName) 不受系统音量控制")
-                    break
-                }
-                audio.stepVolume(by: delta)
-                hud.show(kind: .volume, level: audio.volume ?? 0)
-            case .monitor:
-                showMonitorVolume(step: delta)
-            }
-        case .monitorVolumeUp:
-            showMonitorVolume(step: configuration.volumeStep)
-        case .monitorVolumeDown:
-            showMonitorVolume(step: -configuration.volumeStep)
+            stepVolume(by: action == .volumeUp ? configuration.volumeStep : -configuration.volumeStep)
         case .toggleMute:
+            guard isMuteControllable else {
+                debugLog("mute hotkey: \(audio.outputDeviceName) has no mute control")
+                hud.showStatus(kind: .volume, detail: "\(audio.outputDeviceName) 无法静音")
+                break
+            }
             audio.toggleMute()
             let muted = audio.isMuted
             hud.show(kind: .mute(muted), level: muted ? 0 : (audio.volume ?? 0))
@@ -565,14 +561,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private func showBrightness(step: Double) {
         if ddc.stepBrightness(by: step) {
             hud.show(kind: .brightness, level: ddc.brightness)
-        } else {
-            hud.showStatus(kind: .unavailable, detail: "无 DDC 响应")
-        }
-    }
-
-    private func showMonitorVolume(step: Double) {
-        if ddc.stepMonitorVolume(by: step) {
-            hud.show(kind: .monitorVolume, level: ddc.monitorVolume)
         } else {
             hud.showStatus(kind: .unavailable, detail: "无 DDC 响应")
         }

@@ -9,8 +9,7 @@ README 里讲的是「能做什么」，这里记录「怎么做的」和背后�
 | 模块 | 技术 | 说明 |
 |---|---|---|
 | 亮度 | IOKit `IOAVService` + DDC/CI | 直连显示器 I2C，一次写入约 2.7 ms |
-| 显示器音量 | DDC/CI VCP `0x62` | 显示器自带音箱的音量 |
-| 系统音量 | CoreAudio `'vmvc'` / `'mute'` | 读写默认输出设备的虚拟主音量 |
+| 音量 | CoreAudio `'vmvc'` / `'mute'`，显示器走 DDC/CI VCP `0x62` | 按当前默认输出设备自动选通道 |
 | 快捷键 | Carbon `RegisterEventHotKey` | 系统级注册，不需要 TCC 授权 |
 | 代理读取 | SystemConfiguration `SCDynamicStoreCopyProxies` | 进程内读取，约 1 ms |
 | 代理写入 | `networksetup` 子进程 | admin 组预授权，不弹窗；单次约 75 ms |
@@ -91,15 +90,13 @@ docs/
     "openPanel":      { "key": 103, "modifiers": 512 }
   },
   "brightnessStep": 0.0625,
-  "volumeStep": 0.0625,
-  "volumeTarget": "system"
+  "volumeStep": 0.0625
 }
 ```
 
 - `key` 是 macOS 虚拟键码：F1=122、F2=120、F3=99、F4=118、F5=96、F6=97、F7=98、F8=100、F9=101、F10=109、F11=103、F12=111；方向键 ↑=126、↓=125、←=123、→=124
 - `modifiers` 是 Carbon 修饰键掩码：⌃=4096、⌥=2048、⇧=512、⌘=256，可相加。例如 `512` = ⇧，`256` = ⌘，`6144` = ⌃⌥，`768` = ⇧⌘
 - `brightnessStep` / `volumeStep` — 每次按键的变化量（1/16 = 0.0625）
-- `volumeTarget` — `"system"` 或 `"monitor"`
 
 改完在菜单里点「快捷键 → 重新载入配置」即可生效，不用重启。某个组合键已被其他程序占用时，菜单里对应条目会标出「⚠︎ 占用」。
 

@@ -139,6 +139,28 @@ final class AudioController {
         string(defaultOutputDevice, kAudioDevicePropertyDeviceUID)
     }
 
+    /// Whether the current default output is a display's speakers (HDMI / DisplayPort audio).
+    /// Those devices usually expose no software volume at all — the level lives behind
+    /// DDC/CI — so the caller has to route through the monitor instead.
+    var isDefaultOutputDisplayAudio: Bool {
+        guard let transport = defaultOutputTransport else { return false }
+        return transport == kAudioDeviceTransportTypeDisplayPort
+            || transport == kAudioDeviceTransportTypeHDMI
+    }
+
+    private var defaultOutputTransport: UInt32? {
+        let device = defaultOutputDevice
+        guard device != 0 else { return nil }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport) == noErr else { return nil }
+        return transport
+    }
+
     /// Whether the current default output exposes a software volume. Display speakers
     /// reached over HDMI/DP usually do not — their level lives in DDC instead — and the
     /// menu has to say so rather than show a slider that cannot move.
