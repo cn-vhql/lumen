@@ -18,14 +18,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private var muteItem: NSMenuItem?
     private var proxyItem: NSMenuItem?
     private var proxyEndpointItem: NSMenuItem?
-    private var hideMenuBarItem: NSMenuItem?
     private var registrationWarning: [HotkeyAction] = []
 
     // Lazy so that hotkey registration completes before the (slower) DDC handshake.
     private lazy var ddc = DDCController.shared
     private lazy var audio = AudioController.shared
     private lazy var proxy = ProxyController.shared
-    private let veil = FullScreenMenuBarController()
 
     override init() {
         configuration = Configuration.load()
@@ -42,16 +40,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         installHotkeys()
         configureStatusItem()
         buildMenu()
-        veil.isEnabled = configuration.hideMenuBarOnFullScreenVideo
         if #available(macOS 13.0, *) {
             debugLog("SMAppService status=\(SMAppService.mainApp.status.rawValue)")
         }
 
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(applicationWillTerminate),
-            name: NSApplication.willTerminateNotification,
-            object: nil)
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(screenConfigurationChanged),
@@ -252,15 +244,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         launchAtLoginItem = launchItem
         menu.addItem(launchItem)
 
-        let veilItem = NSMenuItem(title: "全屏播放时隐藏菜单栏",
-                                  action: #selector(toggleHideMenuBar),
-                                  keyEquivalent: "")
-        veilItem.target = self
-        veilItem.state = configuration.hideMenuBarOnFullScreenVideo ? .on : .off
-        veilItem.toolTip = "外接屏全屏播放视频时自动收起顶部菜单栏，暂停或退出全屏后自动恢复"
-        hideMenuBarItem = veilItem
-        menu.addItem(veilItem)
-
         let refreshItem = NSMenuItem(title: "重新同步显示器状态", action: #selector(resync), keyEquivalent: "")
         refreshItem.target = self
         menu.addItem(refreshItem)
@@ -359,7 +342,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func reloadConfig() {
         configuration = Configuration.load()
         installHotkeys()
-        veil.isEnabled = configuration.hideMenuBarOnFullScreenVideo
         rebuildMenuItems()
     }
 
@@ -367,7 +349,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         configuration = .default
         configuration.save()
         installHotkeys()
-        veil.isEnabled = configuration.hideMenuBarOnFullScreenVideo
         ddc.syncFromHardware()
         rebuildMenuItems()
     }
@@ -380,28 +361,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         rebuildMenuItems()
     }
 
-    @objc private func toggleLaunchAtLogin() {        setLaunchAtLogin(!isLaunchAtLoginEnabled)
+    @objc private func toggleLaunchAtLogin() {
+        setLaunchAtLogin(!isLaunchAtLoginEnabled)
         if let item = launchAtLoginItem {
             item.state = isLaunchAtLoginEnabled ? .on : .off
         }
     }
 
-    @objc private func toggleHideMenuBar() {
-        configuration.hideMenuBarOnFullScreenVideo.toggle()
-        configuration.save()
-        veil.isEnabled = configuration.hideMenuBarOnFullScreenVideo
-        hideMenuBarItem?.state = configuration.hideMenuBarOnFullScreenVideo ? .on : .off
-    }
-
     @objc private func quit() {
-        // Put the user's own menu-bar setting back before exiting: leaving the
-        // preference hijacked would outlive the process.
-        veil.isEnabled = false
         NSApp.terminate(nil)
-    }
-
-    @objc private func applicationWillTerminate() {
-        veil.isEnabled = false
     }
 
     @objc private func screenConfigurationChanged() {
@@ -420,7 +388,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         ddc.syncFromHardware()
         proxy.refresh()
-        hideMenuBarItem?.state = configuration.hideMenuBarOnFullScreenVideo ? .on : .off
         brightnessSlider.doubleValue = ddc.brightness
         monitorVolumeSlider.doubleValue = ddc.monitorVolume
         systemVolumeSlider.doubleValue = audio.volume ?? 0

@@ -29,7 +29,6 @@ Sources/
   Proxy.swift             系统代理读取与切换
   HUD.swift               屏幕下方的浮动提示面板
   Log.swift               LUMEN_DEBUG=1 时启用的文件日志
-  MenuBarVeil.swift       全屏播放时隐藏菜单栏：全屏判定、播放判定、偏好借用与恢复
 tools/
   make-icons.swift        生成应用图标与菜单栏图标
   preview-icons.swift     生成图标对比预览图
@@ -69,16 +68,6 @@ docs/
 
 **为什么 HUD 用非激活面板**：`NSPanel` + `.nonactivatingPanel` 不会抢走当前窗口的键盘焦点，调亮度时不会打断正在输入的内容。
 
-**为什么全屏隐藏菜单栏要改系统偏好**：AppKit 没有提供「由某个 app 自己隐藏菜单栏」的 API，也没有「只在这个窗口藏、别的窗口不藏」这种粒度。系统里唯一的开关就是设置里的「自动隐藏菜单栏」（`NSGlobalDomain · _HIHideMenuBar`），所以做法只能是：判定成立时借用它，结束后把用户原本的值放回去。
-
-顺带一个容易踩的坑：老版 macOS 用 `AppleMenuBarVisibleInFullscreen` 控制「全屏空间里是否显示菜单栏」，但新系统上这个键写进去后 `NSScreen.visibleFrame` 不变，行为上已经不生效；而 `_HIHideMenuBar` 写进去会立刻影响当前已经在屏幕上的 Space。所以代码只操作后者。
-
-**为什么要同时用 Space 类型和窗口几何两种判断**：两种「全屏」在窗口列表里长得完全不一样。原生全屏 Space（⌃⌘F）里窗口会被塞到菜单栏下方，`2560×1296 @ y=144`，永远不等于屏幕矩形；而网页播放器自己的全屏按钮不新建 Space，只是把窗口改成 `2560×1440 @ y=0` 盖住整块屏。只看其中一种就会漏掉另一种。原生全屏用 `SkyLight` 的 `CGSCopyManagedDisplaySpaces` 读 `Current Space` 的 `type == 4`；播放器伪全屏用 `CGWindowListCopyWindowInfo` 比四边坐标（最大化窗口停在菜单栏下方，`minY` 对不上，因此不会被误判）。
-
-**为什么要额外要求「真的在播放」**：只看「全屏」会误伤文档、游戏、演示文稿。播放状态读的是各进程自己发布的电源断言（`IOPMCopyAssertionsByProcess`）：Chromium 系是 `Playing audio` / `Video Wake Lock`，WebKit 是 `HTMLMediaElement playback`，IINA/mpv 是 `playback is in progress`。断言归属按进程 bundle 判定，WebKit helper 之类子进程也算给前台 app。三个条件（全屏 + 在播 + 开关打开）缺一个就不动作，拿不准时一律偏向「显示菜单栏」。
-
-**为什么恢复要记基线**：写偏好那一刻并不知道用户原来的值，而且可能写完就被 kill。所以第一次写之前把原值（包括「本来就没这个键」）存进 `UserDefaults`，并置一个 `managed` 标记；正常退出、关掉开关、以及下次启动的最开头都会据此恢复。没记录的键在恢复时是删掉而不是编一个值——宁可交还给系统默认。
-
 ## 配置文件
 
 路径：`~/Library/Application Support/Lumen/config.json`（首次启动时自动生成，菜单里「快捷键 → 打开配置文件…」可直接定位）。
@@ -95,8 +84,7 @@ docs/
   },
   "brightnessStep": 0.0625,
   "volumeStep": 0.0625,
-  "volumeTarget": "system",
-  "hideMenuBarOnFullScreenVideo": false
+  "volumeTarget": "system"
 }
 ```
 
@@ -104,7 +92,6 @@ docs/
 - `modifiers` 是 Carbon 修饰键掩码：⌃=4096、⌥=2048、⇧=512、⌘=256，可相加。例如 `512` = ⇧，`256` = ⌘，`6144` = ⌃⌥，`768` = ⇧⌘
 - `brightnessStep` / `volumeStep` — 每次按键的变化量（1/16 = 0.0625）
 - `volumeTarget` — `"system"` 或 `"monitor"`
-- `hideMenuBarOnFullScreenVideo` — 全屏播放视频时是否自动收起菜单栏（默认 `false`），与菜单里的开关同步
 
 改完在菜单里点「快捷键 → 重新载入配置」即可生效，不用重启。某个组合键已被其他程序占用时，菜单里对应条目会标出「⚠︎ 占用」。
 
@@ -151,5 +138,3 @@ cp -R build/Lumen.app /Applications/
 - **单显示器**：程序会选中第一台应答 DDC 读请求的外接屏，多屏场景下暂不支持逐个选择
 - **Fn 键**：不少外接 Windows 键盘的 Fn 不会上报给 macOS——单独按收不到事件，事件层也不出现 `maskSecondaryFn`，`Fn+F1` 与 `F1` 的 HID 用法相同。因此只能绑定真实修饰键（⇧ / ⌃ / ⌥ / ⌘）
 - **代理依赖 `networksetup`**：该命令位于 `/usr/sbin/networksetup`，程序按绝对路径调用；如果系统未来调整该工具的行为，代理开关需要跟着改
-- **全屏隐藏菜单栏是全局开关**：借用的是系统级的「自动隐藏菜单栏」，所以隐藏期间如果切到别的桌面，那个桌面也会一起收起菜单栏。它靠播放断言判断「在播」，遇到不发布任何断言的播放器（部分本地播放器）不会被识别
-- **原生全屏 Space 的判据依赖私有 API**：`CGSCopyManagedDisplaySpaces` 来自 `SkyLight`，系统改动可能让它失效；读不到时只会退回几何判据，功能少一半但不会出错

@@ -110,8 +110,6 @@ struct Configuration: Codable {
     var volumeTarget: VolumeTarget
     var brightnessStep: Double
     var volumeStep: Double
-    /// Hide the menu bar automatically while a full-screen video is playing.
-    var hideMenuBarOnFullScreenVideo: Bool = false
 
     enum VolumeTarget: String, Codable, CaseIterable {
         case system
@@ -139,37 +137,8 @@ struct Configuration: Codable {
             ],
             volumeTarget: .system,
             brightnessStep: 1.0 / 16.0,
-            volumeStep: 1.0 / 16.0,
-            hideMenuBarOnFullScreenVideo: false
+            volumeStep: 1.0 / 16.0
         )
-    }
-
-    // Decoded by hand so that a config file written by an older version — which
-    // has no `hideMenuBarOnFullScreenVideo` key — still loads instead of silently
-    // falling back to the defaults and losing the user's hotkeys.
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let fallback = Configuration.default
-        bindings = (try? container.decode([String: HotkeyBinding].self, forKey: .bindings)) ?? fallback.bindings
-        volumeTarget = (try? container.decode(VolumeTarget.self, forKey: .volumeTarget)) ?? fallback.volumeTarget
-        brightnessStep = (try? container.decode(Double.self, forKey: .brightnessStep)) ?? fallback.brightnessStep
-        volumeStep = (try? container.decode(Double.self, forKey: .volumeStep)) ?? fallback.volumeStep
-        hideMenuBarOnFullScreenVideo =
-            (try? container.decode(Bool.self, forKey: .hideMenuBarOnFullScreenVideo)) ?? false
-    }
-
-    init(
-        bindings: [String: HotkeyBinding],
-        volumeTarget: VolumeTarget,
-        brightnessStep: Double,
-        volumeStep: Double,
-        hideMenuBarOnFullScreenVideo: Bool
-    ) {
-        self.bindings = bindings
-        self.volumeTarget = volumeTarget
-        self.brightnessStep = brightnessStep
-        self.volumeStep = volumeStep
-        self.hideMenuBarOnFullScreenVideo = hideMenuBarOnFullScreenVideo
     }
 
     // MARK: - Persistence
